@@ -1,0 +1,478 @@
+% Springer LNCS format. Compile on Overleaf with pdfLaTeX (llncs.cls and splncs04.bst come with the
+% Overleaf "Springer LNCS" template). Figures are in ./figures.
+\documentclass[runningheads]{llncs}
+
+\usepackage[T1]{fontenc}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{array}
+\usepackage{amsmath,amssymb}
+\usepackage{tikz}
+\usetikzlibrary{positioning,arrows.meta}
+\usepackage[hidelinks]{hyperref}
+\usepackage{url}
+
+\begin{document}
+
+\title{Comparative Analysis of Machine Learning and Deep Learning Models for Rotating Machinery Fault Diagnosis Using Triaxial Vibration Signals}
+\titlerunning{ML vs.\ DL for Rotating Machinery Fault Diagnosis}
+
+\author{Erdo{\u{g}}an Ege Kavlak \and Efe Hakan Y{\i}ld{\i}z}
+\authorrunning{E. E. Kavlak and E. H. Y{\i}ld{\i}z}
+\institute{[Department], [University], [City], Turkey\\
+\email{[ege.email@university.edu.tr], [teammate.email@university.edu.tr]}}
+
+\maketitle
+
+% ---------------------------------------------------------------------------
+\begin{abstract}
+This paper compares two machine learning (ML) models, Random Forest and XGBoost, with two deep learning (DL) models, a multilayer perceptron (MLP) and a one-dimensional convolutional neural network (1D-CNN), for eight-class fault diagnosis from triaxial vibration signals. The experiments use the 2026 Multi-Speed Raw Triaxial Vibration Dataset, which contains 1,600 recordings of normal operation and seven physically induced faults (shaft misalignment, rotor unbalance, electrical phase loss and four bearing faults) at 500, 1000, 2000 and 3000~RPM. A single shared pipeline splits the data by recording before windowing to prevent leakage, segments each recording into 1,024-sample windows and extracts 81 time- and frequency-domain features for the ML models and the MLP, while the 1D-CNN learns directly from the raw windows. On held-out recordings from the same speeds, all four models reach about 99\% accuracy over five random seeds, and the 1D-CNN performs best ($99.90 \pm 0.08$\%). Testing on an unseen speed, however, reduces the mean macro F1 to 0.29--0.41. Four additional models (SVM, k-NN, 1D-ResNet and CNN-LSTM) show the same drop. Normalizing each raw window, an input chosen without using the test speed, raises the recording-level F1 of the 1D-CNN at unseen speeds from 0.40 to 0.56. Timestamp analysis shows that each class--speed combination was recorded in a single continuous session of about four minutes, so a conventional random split measures recognition of conditions that were seen during training rather than robustness to new ones. Near-perfect accuracies on such datasets should therefore be reported with cross-condition evaluations.
+
+\keywords{Fault diagnosis \and Rotating machinery \and Vibration analysis \and Random forest \and XGBoost \and Convolutional neural network \and Generalization.}
+\end{abstract}
+
+% ---------------------------------------------------------------------------
+\section{Introduction}
+
+Rotating machines such as electric motors, pumps, fans, compressors and gearboxes are the backbone of manufacturing, energy and transport systems. Their failures are rarely sudden: most begin as small mechanical or electrical defects, such as a worn bearing, a slightly misaligned shaft, an unbalanced rotor or a lost supply phase, which grow until the machine stops. Unplanned stops are costly because they interrupt production, damage neighbouring components and can create safety hazards. Maintenance practice has therefore moved from reactive maintenance, where machines are repaired after they break, through preventive maintenance at fixed intervals, towards condition-based and predictive maintenance, where the actual health of each machine is monitored and repairs are scheduled only when they are needed~\cite{jardine2006review}. Predictive maintenance can reduce both downtime and unnecessary part replacements, but it depends on a reliable way of recognising the condition of a machine from measurable signals. The central technical problem is fault diagnosis: deciding automatically, from sensor data, whether a machine is healthy and, if not, which fault it has. Accurate and trustworthy diagnosis is what turns raw sensor streams into maintenance decisions, and it is the focus of this work.
+
+Among the available sensing modalities, vibration is the most widely used for rotating machinery, because almost every mechanical defect changes the way a machine vibrates. Classical diagnostic knowledge links fault types to characteristic signatures: rotor unbalance produces a strong component at the rotation frequency (1$\times$), shaft misalignment typically excites the second harmonic (2$\times$), and localized bearing defects generate repetitive impacts at defect frequencies that depend on bearing geometry and shaft speed~\cite{randall2011tutorial}. Electrical faults such as a lost supply phase additionally introduce components related to the line frequency. Triaxial accelerometers, which measure vibration along three orthogonal axes, capture more of this information than single-axis sensors, since some faults act mainly in the radial direction and others in the axial direction. Low-cost micro-electro-mechanical (MEMS) accelerometers and wireless Internet-of-Things devices now make it affordable to install such sensors on many machines and to stream their data continuously. However, interpreting vibration spectra by hand requires experienced analysts, is slow, and does not scale to the thousands of machines that a modern plant may monitor. Signatures also overlap, change with operating speed and load, and are often buried in noise, which makes rule-based diagnosis fragile.
+
+Data-driven methods address these limitations by learning the mapping from signals to machine condition directly from labelled examples~\cite{lei2020roadmap}. The traditional machine learning approach has two stages: domain experts first design features such as root mean square (RMS), kurtosis, crest factor and spectral band energies, and a classifier such as a support vector machine~\cite{widodo2007svm}, a random forest~\cite{breiman2001rf} or a gradient-boosted tree ensemble~\cite{chen2016xgboost} then learns to separate the fault classes in this feature space~\cite{rauber2015heterogeneous}. Deep learning removes the manual feature design step. In particular, one-dimensional convolutional neural networks (1D-CNNs) can be trained end-to-end on raw vibration windows and learn their own filters, and they have reported excellent results on bearing and motor fault benchmarks~\cite{ince2016realtime,zhang2017wdcnn,kiranyaz2021survey,zhang2020review}. Fully connected networks (MLPs) lie between the two families: they are neural networks, but they are usually trained on the same engineered features as classical models. The two families have different strengths: tree ensembles are fast, need little data and are relatively easy to interpret through feature importances, whereas deep networks can discover patterns that experts did not anticipate but need more data, computation and careful regularization. Comparing these approaches on the same data, with the same preprocessing and the same evaluation protocol, is necessary to understand when the extra cost and complexity of deep learning is justified.
+
+Despite the large number of published studies, two problems limit the practical value of many reported results. First, much of the literature relies on a small number of benchmark datasets on which near-perfect accuracies have become routine, and several authors have shown that these numbers can be inflated by evaluation choices~\cite{smith2015cwru,hendriks2022cwru,zhao2020benchmark}. If overlapping windows cut from the same recording appear in both the training and the test set, a classifier can succeed by recognising the recording rather than the fault, a form of data leakage~\cite{kaufman2012leakage}. Second, real machines run at varying speeds, while many studies train and test at the same operating conditions. Because fault frequencies scale with shaft speed, a model trained at some speeds may fail at others. A related and less discussed issue is how the data were acquired: if all examples of one condition are recorded in a single short session, consecutive recordings are almost identical, and even a split by recording can place near-duplicates on both sides. Such structural properties are rarely examined, yet they determine what a reported accuracy actually means. New datasets that contain several faults recorded at several speeds therefore offer an opportunity to compare ML and DL models more rigorously, provided that the evaluation protocol is designed carefully.
+
+In this paper we compare two ML models (Random Forest and XGBoost) and two DL models (an MLP and a 1D-CNN) on the recently published Multi-Speed Raw Triaxial Vibration Dataset~\cite{cardoso2026dataset}, which covers normal operation and seven faults at four rotational speeds. All models share one preprocessing pipeline that splits the data by recording before windowing, so that no recording contributes to more than one subset. We evaluate the models with accuracy, precision, recall, F1-score, confusion matrices, ROC-AUC and training time, and we analyse performance separately for each speed. Beyond the conventional evaluation, we test generalization to an unseen speed with a leave-one-speed-out protocol, check whether the models rely on a sensor-mounting shortcut, repeat the comparison with four additional models, and inspect the acquisition timestamps of the dataset. The results show that all four models reach about 99\% accuracy on seen conditions, with the 1D-CNN performing best, but that performance drops sharply at unseen speeds. The rest of the paper is organized as follows: Section~\ref{sec:related} reviews related work, Sections~\ref{sec:problem} and~\ref{sec:contrib} state the problem and our contributions, Section~\ref{sec:method} describes the methodology, Section~\ref{sec:results} presents and discusses the results, Section~\ref{sec:comparison} compares them with existing work, and Section~\ref{sec:conclusion} concludes.
+
+% ---------------------------------------------------------------------------
+\section{Related Works}\label{sec:related}
+
+\subsubsection{Feature-based machine learning.}
+Early data-driven diagnosis systems combined signal processing with shallow classifiers. Widodo and Yang~\cite{widodo2007svm} reviewed support vector machines for condition monitoring and showed that statistical time-domain and frequency-domain features allow accurate classification of machine faults. Rauber et al.~\cite{rauber2015heterogeneous} combined heterogeneous feature models (statistical features, complex envelope spectra and wavelet packet energies) with feature selection for bearing diagnosis. Tree ensembles such as Random Forest~\cite{breiman2001rf} and gradient boosting, in particular XGBoost~\cite{chen2016xgboost}, are popular for tabular features because they handle nonlinear interactions, need little preprocessing and provide feature importances. The review by Lei et al.~\cite{lei2020roadmap} summarizes this line of work and notes that the quality of the hand-crafted features largely determines performance.
+
+\subsubsection{Deep learning on raw signals.}
+Ince et al.~\cite{ince2016realtime} proposed a compact 1D-CNN that classifies motor faults directly from raw current signals in real time, merging feature extraction and classification into one model. Zhang et al.~\cite{zhang2017wdcnn} introduced WDCNN, whose wide first-layer kernel acts as a learned filter bank on raw vibration and improves robustness to noise. Kiranyaz et al.~\cite{kiranyaz2021survey} surveyed 1D-CNN applications and highlighted their low computational cost compared with 2D networks, and Zhang et al.~\cite{zhang2020review} reviewed deep architectures for bearing fault diagnosis, including autoencoders, CNNs and recurrent networks. Our 1D-CNN follows the wide-first-kernel design of WDCNN-style networks, combined with batch normalization~\cite{ioffe2015batchnorm} and dropout~\cite{srivastava2014dropout}.
+
+\subsubsection{Evaluation protocols and generalization.}
+Smith and Randall~\cite{smith2015cwru} analysed the widely used Case Western Reserve University (CWRU) bearing data and showed that several recordings are difficult to diagnose even with expert methods, which questions the near-perfect accuracies frequently reported on it. Hendriks et al.~\cite{hendriks2022cwru} argued that random splits of overlapping segments inflate results and proposed stricter benchmarking practices. Zhao et al.~\cite{zhao2020benchmark} released an open-source benchmark of deep models for rotating machinery and stressed that test samples must not overlap with training samples and that cross-condition testing is more realistic. More generally, Kaufman et al.~\cite{kaufman2012leakage} formalized data leakage in data mining. Under varying speed, order tracking~\cite{fyfe1997order}, which resamples signals in the angle domain, is a classical way of making spectral signatures independent of speed.
+
+\subsubsection{Datasets.}
+Besides CWRU, the Paderborn bearing dataset~\cite{lessmeier2016paderborn} provides vibration and motor current signals with artificial and real bearing damage under several operating conditions. The dataset used in this study~\cite{cardoso2026dataset} differs in two ways: it provides raw triaxial acceleration at four speeds and covers mechanical (misalignment, unbalance), electrical (phase loss) and four bearing fault classes. To our knowledge, no comparative ML/DL study on this dataset had been published at the time of writing.
+
+% ---------------------------------------------------------------------------
+\section{Problem Statement}\label{sec:problem}
+
+Let $\mathbf{x} \in \mathbb{R}^{T \times 3}$ be a window of $T = 1024$ consecutive triaxial acceleration samples recorded on the test rig, and let $y \in \mathcal{Y} = \{1,\dots,8\}$ be the machine condition (normal or one of seven faults). The goal is to learn a classifier $f: \mathbb{R}^{T \times 3} \rightarrow \mathcal{Y}$, either directly from $\mathbf{x}$ (1D-CNN) or from a feature vector $\phi(\mathbf{x}) \in \mathbb{R}^{81}$ (Random Forest, XGBoost, MLP), that maximizes macro-averaged F1 on data not used for training. Two settings are considered. In the \emph{seen-condition} setting, training and test recordings are disjoint but come from the same operating speeds. In the \emph{unseen-speed} setting, all recordings at one speed $s \in \{500, 1000, 2000, 3000\}$~RPM are excluded from training and used only for testing. The study answers three research questions:
+\begin{itemize}
+\item \textbf{RQ1:} How do two ML and two DL models compare in accuracy, robustness across classes and computational cost when they share the same data and preprocessing, and do the conclusions hold for further models of each family?
+\item \textbf{RQ2:} How does motor speed affect diagnostic performance?
+\item \textbf{RQ3:} Do the models generalize to an operating speed that was not seen during training, and how much of the seen-condition performance can be attributed to the structure of the dataset?
+\end{itemize}
+
+% ---------------------------------------------------------------------------
+\section{Contributions}\label{sec:contrib}
+
+The main contributions of this work are as follows:
+\begin{enumerate}
+\item We present, to our knowledge, the first comparative study of ML (Random Forest, XGBoost) and DL (MLP, 1D-CNN) models on the 2026 Multi-Speed Raw Triaxial Vibration Dataset, using one shared, leakage-free pipeline in which the data are split by recording before windowing and all scalers are fitted on training data only.
+\item We report a complete evaluation for each model: accuracy, macro precision, recall and F1, ROC-AUC, confusion matrices, recording-level accuracy, normal-versus-fault accuracy, training time and inference time, with results broken down by motor speed.
+\item We evaluate generalization to unseen speeds with a leave-one-speed-out protocol and show that the near-perfect seen-condition accuracy (about 99\%) falls to a mean macro F1 of 0.29--0.41, with DL models generalizing better than ML models. Both evaluations are repeated with five random seeds. We also test inputs designed to depend less on speed, selected by a nested procedure that never uses the test speed, and show that simple window normalization improves the 1D-CNN from 0.40 to 0.56 (recording level). Two follow-up experiments show that offset removal and amplitude scaling are only effective together, and that the drop at unseen speeds remains when all data come from the same day.
+\item We extend the comparison to eight models by adding an SVM, k-NN, a 1D-ResNet and a CNN-LSTM under the same protocol. The drop at unseen speeds occurs for all eight models, and window normalization improves all three networks that read raw signals.
+\item We analyse the acquisition timestamps of the dataset and show that each class--speed combination was recorded as one continuous session of about four minutes on one of two days. This explains why random splits overestimate real-world performance and gives concrete recommendations for evaluating models on similar datasets.
+\item We release reproducible Google Colab notebooks and an interactive demonstration application in which the four trained models diagnose a recording side by side.
+\end{enumerate}
+
+% ---------------------------------------------------------------------------
+\section{Proposed Methodology}\label{sec:method}
+
+Fig.~\ref{fig:pipeline} summarizes the pipeline. Preprocessing is performed once, and all models are trained and evaluated on exactly the same recording-level splits.
+
+\begin{figure}[t]
+\centering
+\resizebox{\textwidth}{!}{%
+\begin{tikzpicture}[
+  box/.style={draw, rounded corners=2pt, align=center, font=\scriptsize, minimum height=0.85cm, text width=1.75cm, fill=gray!8},
+  model/.style={draw, rounded corners=2pt, align=center, font=\scriptsize, minimum height=0.6cm, text width=1.75cm, fill=blue!7},
+  arr/.style={-{Stealth[length=2mm]}, thick}]
+\node[box] (raw) {Raw CSV\\1,600 recordings};
+\node[box, right=0.3cm of raw] (clean) {EDA \&\\cleaning};
+\node[box, right=0.3cm of clean] (split) {Split by\\recording\\70/15/15};
+\node[box, right=0.3cm of split] (win) {Windowing\\1024 / stride 512};
+\node[box, above right=0.15cm and 0.3cm of win] (feat) {81 features\\+ scaling};
+\node[box, below right=0.15cm and 0.3cm of win] (ts) {Raw windows\\+ normalization};
+\node[model, right=0.3cm of feat, yshift=0.35cm] (rf) {Random Forest};
+\node[model, below=0.08cm of rf] (xgb) {XGBoost};
+\node[model, below=0.08cm of xgb] (mlp) {MLP};
+\node[model, right=0.3cm of ts] (cnn) {1D-CNN};
+\draw[arr] (raw) -- (clean);
+\draw[arr] (clean) -- (split);
+\draw[arr] (split) -- (win);
+\draw[arr] (win) -- (feat);
+\draw[arr] (win) -- (ts);
+\draw[arr] (feat.east) -- (rf.west);
+\draw[arr] (feat.east) -- (xgb.west);
+\draw[arr] (feat.east) -- (mlp.west);
+\draw[arr] (ts) -- (cnn);
+\end{tikzpicture}}
+\caption{Proposed pipeline with the four main models. Preprocessing is shared; the split is made on recordings before windowing, so no recording contributes windows to more than one subset.}
+\label{fig:pipeline}
+\end{figure}
+
+\subsection{Dataset}
+The Multi-Speed Raw Triaxial Vibration Dataset~\cite{cardoso2026dataset} (IEEE DataPort, DOI 10.21227/4a36-r029, CC BY 4.0) was collected on a rotating-machinery test bench with physically induced faults. It is distributed as one CSV file (216~MB), whose SHA-256 checksum we verified against the value published on DataPort. Each of the 1,600 rows is one acquisition and stores 4,096 synchronized acceleration samples (in $g$) for each of the X, Y and Z axes, the sample timestamps, the rotational speed, the condition label and the acquisition time. From the timestamps we estimated a sampling rate of 3,194.9~Hz, so each recording lasts about 1.28~s. Table~\ref{tab:dataset} summarizes the design: eight conditions $\times$ four speeds $\times$ 50 recordings, which gives a perfectly balanced dataset.
+
+\begin{table}[t]
+\centering
+\caption{Dataset summary.}
+\label{tab:dataset}
+\small
+\begin{tabular}{p{4.0cm}p{7.6cm}}
+\toprule
+Property & Value \\
+\midrule
+Conditions (classes) & normal, misalignment, unbalance, phase loss, bearing inner race, bearing outer race, bearing ball, bearing combined \\
+Speeds & 500, 1000, 2000, 3000 RPM \\
+Recordings & $8 \times 4 \times 50 = 1{,}600$ (balanced) \\
+Samples per recording & 4,096 per axis (3 axes), $\approx$1.28~s at 3,194.9~Hz \\
+Windows (1,024 samples, 50\% overlap) & $1{,}600 \times 7 = 11{,}200$ \\
+Split (recordings / windows) & train 1,120 / 7,840; val 240 / 1,680; test 240 / 1,680 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Exploratory Data Analysis and Cleaning}
+We checked the file for missing values, duplicate rows, recordings with mixed labels, recordings of unexpected length, flat-line (dead-sensor) channels, values beyond the $\pm 16\,g$ sensor range and non-monotonic timestamps. None of these issues was found, so all 1,600 recordings were kept. Fig.~\ref{fig:raw} shows one recording per class at 1000~RPM: in the time domain the classes are difficult to distinguish by eye. The averaged spectra in Fig.~\ref{fig:spectrum} are more informative. Unbalance shows a peak near the rotation frequency (about 17~Hz at 1000~RPM), phase loss shows a peak near 120~Hz, twice the 60~Hz line frequency of the country where the data were collected, and the bearing faults, especially the ball fault, show many sharp peaks between 200 and 700~Hz. Fig.~\ref{fig:rms} shows that vibration energy increases strongly with speed for every class, and that the spread within each class--speed group is very small.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=0.82\textwidth]{figures/eda_raw_signals_per_class.png}
+\caption{First 0.3~s of one recording per class at 1000~RPM (mean removed). The classes are hard to separate visually in the time domain.}
+\label{fig:raw}
+\end{figure}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\textwidth]{figures/eda_spectrum_per_class.png}
+\caption{Mean z-axis amplitude spectrum per class at 1000~RPM (log scale). Dotted lines mark 1$\times$, 2$\times$ and 3$\times$ the rotation frequency.}
+\label{fig:spectrum}
+\end{figure}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\textwidth]{figures/eda_rms_by_class_speed.png}
+\caption{RMS vibration magnitude per recording, by class and speed. Energy grows with speed, and the variation inside each class--speed group is small.}
+\label{fig:rms}
+\end{figure}
+
+\subsection{Label Encoding, Splitting and Windowing}
+The eight condition labels were mapped to integers in a fixed order shared by all models. The recordings were then divided into training (70\%), validation (15\%) and test (15\%) subsets, stratified by class $\times$ speed, with a fixed random seed. The split was made on recording identifiers \emph{before} windowing, so every window inherits the subset of its recording and no recording appears in two subsets; the notebooks assert this property. Each 4,096-sample recording was then segmented into windows of $T = 1024$ samples (about 0.32~s) with a stride of 512 samples (50\% overlap), which produces seven windows per recording and 11,200 windows in total. Hyperparameters were selected on the validation set only, and the test set was not used for any selection.
+
+\subsection{Feature Extraction}
+For the feature-based models we computed 26 features per axis and three cross-axis features, 81 in total (Table~\ref{tab:features}). Time-domain shape features are computed on the mean-removed signal; mean and RMS use the raw signal. Spectral features use the magnitude spectrum of a Hann-windowed FFT, and the harmonic amplitudes are read at 1$\times$, 2$\times$ and 3$\times$ the rotation frequency obtained from the nominal speed.
+
+\begin{table}[t]
+\centering
+\caption{Features extracted from each window (per axis unless stated otherwise).}
+\label{tab:features}
+\small
+\begin{tabular}{p{2.6cm}p{8.6cm}}
+\toprule
+Group & Features \\
+\midrule
+Time domain (11) & mean, standard deviation, RMS, peak, peak-to-peak, kurtosis, skewness, crest factor, shape factor, impulse factor, clearance factor \\
+Frequency domain (15) & dominant frequency, spectral centroid, spectral entropy, log total energy, relative energy in 8 equal bands (0--1.6~kHz), amplitude at 1$\times$, 2$\times$, 3$\times$ rotation frequency \\
+Cross-axis (3) & Pearson correlation of the XY, XZ and YZ axis pairs \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Normalization}
+For the MLP, the features were standardized with a scaler fitted on the training subset; the tree ensembles used the unscaled features. For the 1D-CNN, each axis of the raw windows was standardized with the mean and standard deviation of the training windows. No statistic was ever computed on validation or test data.
+
+\subsection{Models}
+\textbf{Random Forest}~\cite{breiman2001rf} averages many decorrelated decision trees trained on bootstrap samples. A grid search on the validation set selected 300 trees, a maximum depth of 20, $\sqrt{d}$ features per split and a minimum of three samples per leaf.
+
+\textbf{XGBoost}~\cite{chen2016xgboost} builds an additive ensemble of shallow trees by gradient boosting with regularization. We used histogram-based training, row and column subsampling of 0.8 and early stopping on the validation loss (patience 50). The selected configuration used a maximum depth of 4 and a learning rate of 0.1 and stopped at 837 trees.
+
+\textbf{MLP} is a fully connected network on the 81 standardized features with hidden layers of 256, 128 and 64 units, batch normalization~\cite{ioffe2015batchnorm}, ReLU activations and dropout of 0.3~\cite{srivastava2014dropout} (64,200 parameters). It was trained with Adam (learning rate $10^{-3}$, batch size 128), learning-rate reduction on plateau and early stopping on the validation loss; training stopped after 69 epochs.
+
+\textbf{1D-CNN} operates on raw $1024 \times 3$ windows. Its first convolution uses a wide kernel of 16 samples with stride 2, followed by convolutions with 64, 128 and 128 filters (kernels 9, 5 and 3), each with batch normalization and ReLU, max pooling after the first three blocks, global average pooling, dropout of 0.3, a 64-unit dense layer and a softmax output (120,264 parameters). It was trained with Adam (learning rate $10^{-3}$, batch size 64) for at most 80 epochs. Early stopping (patience 12) started only after epoch 10, because the batch-normalization statistics make the validation loss unstable during the first epochs; training stopped after 46 epochs.
+
+\subsection{Evaluation Protocol}
+On the test subset we report accuracy, macro-averaged precision, recall and F1, one-vs-rest ROC-AUC, confusion matrices, training time and inference time per window. We additionally report (i) recording-level accuracy, obtained by averaging the window probabilities of each recording; (ii) normal-versus-fault accuracy; and (iii) macro F1 for each speed. Generalization to unseen speeds is measured with a \emph{leave-one-speed-out} protocol: for each speed $s$, a model is trained on the training recordings of the other three speeds (with early stopping on their validation recordings) and tested on the test recordings at speed $s$. Both evaluations were repeated with five random seeds (42, 0, 1, 2 and 3). Each seed draws a new recording-level split and re-initializes the models, and we report the mean and the sample standard deviation. The hyperparameters selected on the validation set of seed 42 were kept fixed for all seeds. Confusion matrices, inference times and the shortcut check come from the original run with seed 42. Finally, a \emph{shortcut check} retrains the Random Forest without the per-axis mean features, which mostly encode gravity and therefore the mounting orientation of the sensor.
+
+\subsection{Speed-Robust Inputs}\label{sec:robust}
+In a second experiment we tested whether other input representations reduce the gap at unseen speeds, while keeping the architectures and hyperparameters fixed. For the feature-based models we compared the baseline (81 features on 1,024-sample windows) with five alternatives: the same features on the whole 4,096-sample recording; these features after dividing the recording by its RMS; spectral bands expressed in orders, that is, multiples of the rotation frequency; order bands combined with the envelope spectrum used in bearing diagnosis~\cite{randall2011tutorial}; and all of these normalized features together. For the 1D-CNN we compared the raw windows with (a) \emph{normalized windows}, in which the mean of each axis is removed and the window is divided by one RMS value shared by the three axes, and (b) \emph{angular resampling} to 64 samples per revolution. The order-based inputs assume that the rotation speed is known.
+
+Choosing the best input by its score at the test speed would be optimistic. We therefore used a nested leave-one-speed-out procedure: for each held-out speed, every input was scored by training on two of the remaining speeds and testing on the third, and the input with the highest mean F1 was selected. The model was then retrained on all three remaining speeds and tested on all 400 recordings at the held-out speed, with three model seeds. Scores in this experiment are computed per recording, by averaging window probabilities, so that inputs of different length can be compared. The baseline was recomputed in the same way and therefore differs slightly from Table~\ref{tab:cross}.
+
+Two follow-up experiments use the same training and scoring procedure. The first separates the two steps of the window normalization in a $2 \times 2$ design: offset removal only, amplitude scaling only, both, or neither. It explains the result of the normalized windows and was not used to select an input. The second is a \emph{same-day test}. Normal operation and the four bearing faults at 500, 1000 and 2000~RPM were all recorded on the same day, so restricting the data to these five classes and three speeds removes the recording day as a possible clue.
+
+\subsection{Additional Models}\label{sec:more}
+To check whether the findings depend on the choice of the four main models, we added two ML and two DL models. They use the same windows, features, splits, five seeds and metrics as the main models.
+
+\textbf{SVM}~\cite{cortes1995svm} with a radial basis function kernel and \textbf{k-NN}~\cite{cover1967knn} operate on the 81 standardized features. Their hyperparameters were selected on the validation set of seed 42: $C = 1$ and $\gamma = 1/81$ (from nine combinations) for the SVM, and $k = 11$ with Manhattan distance (from eight combinations) for k-NN. The AUC of the SVM is computed from the softmax of its decision values.
+
+\textbf{1D-ResNet} reads raw windows. It starts with the same wide convolution as the 1D-CNN, followed by four residual blocks~\cite{he2016resnet} with 32, 64, 128 and 128 filters, global average pooling and dropout (361,096 parameters). \textbf{CNN-LSTM} uses the first three convolutional blocks of the 1D-CNN and passes the resulting sequence of 64 steps to an LSTM layer~\cite{hochreiter1997lstm} with 64 units (115,912 parameters). Both networks use the training settings of the 1D-CNN. Their architectures were fixed in advance and not tuned. In addition, the three networks that read raw signals were trained on the normalized windows of Section~\ref{sec:robust} with three seeds (42, 0 and 1).
+
+\subsection{Implementation}
+All experiments were run in Google Colab with Python, scikit-learn~\cite{pedregosa2011sklearn}, XGBoost~\cite{chen2016xgboost} and TensorFlow/Keras~\cite{abadi2016tensorflow}. A shared evaluation module computes identical metrics and figures for all models. A Gradio web application loads the four trained models and diagnoses either a held-out test recording or an uploaded CSV file, showing the prediction, confidence and class probabilities of each model together with the signal and its spectrum.
+
+% ---------------------------------------------------------------------------
+\section{Results Presentation and Discussion}\label{sec:results}
+
+\subsection{Overall Performance (RQ1)}
+Table~\ref{tab:main} reports the test results over five seeds. All four models reach about 99\% accuracy, and in every run each model classifies all 240 test recordings correctly when the window probabilities of each recording are averaged. The 1D-CNN is the best model, with a mean accuracy of 99.90\%, and it ranks first among the four models for every seed. XGBoost (99.60\%) ranks second for every seed. The Random Forest (99.32\%) and the MLP (98.89\%) follow, and their order changes between seeds. In the original run with seed 42, the 1D-CNN misclassifies only 2 of 1,680 test windows (two \texttt{bearing\_combined} windows predicted as \texttt{bearing\_ball}), against 9 for XGBoost, 13 for the MLP and 14 for the Random Forest. The confusion matrices of this run in Fig.~\ref{fig:cm} show that the remaining errors of the feature-based models are concentrated among the bearing classes, mainly inner-race windows. The Random Forest and the MLP confuse them most often with outer-race faults, which have similar impulsive signatures. The mechanical and electrical faults (misalignment, unbalance, phase loss) are recognized almost perfectly by all models.
+
+\begin{table}[t]
+\centering
+\caption{Test performance as mean $\pm$ standard deviation over five seeds (1,680 windows from 240 unseen recordings per seed). Precision, recall and F1 are macro averages. AUC and training time are means over the seeds and inference time comes from one run; times were measured on Google Colab and are indicative.}
+\label{tab:main}
+\small
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{llcccccrr}
+\toprule
+Model & Type & Acc. & Prec. & Rec. & F1 & AUC & Train (s) & Infer.\ (ms/win) \\
+\midrule
+Random Forest & ML & 0.9932 $\pm$ 0.0026 & 0.9932 $\pm$ 0.0025 & 0.9932 $\pm$ 0.0025 & 0.9932 $\pm$ 0.0025 & 0.9999 & 4.7 & 0.05 \\
+XGBoost & ML & 0.9960 $\pm$ 0.0011 & 0.9960 $\pm$ 0.0011 & 0.9960 $\pm$ 0.0011 & 0.9960 $\pm$ 0.0011 & 1.0000 & 9.6 & 0.06 \\
+MLP & DL & 0.9889 $\pm$ 0.0040 & 0.9891 $\pm$ 0.0037 & 0.9889 $\pm$ 0.0039 & 0.9889 $\pm$ 0.0039 & 0.9998 & 17.4 & 0.46 \\
+1D-CNN & DL & \textbf{0.9990} $\pm$ 0.0008 & \textbf{0.9991} $\pm$ 0.0008 & \textbf{0.9991} $\pm$ 0.0008 & \textbf{0.9990} $\pm$ 0.0008 & \textbf{1.0000} & 47.2 & 1.92 \\
+\bottomrule
+\end{tabular}}
+\end{table}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=0.95\textwidth]{figures/confusion_matrices.png}
+\caption{Row-normalized test confusion matrices of the four main models (seed 42). Classes: 0 normal, 1 misalignment, 2 unbalance, 3 phase loss, 4 bearing inner race, 5 bearing outer race, 6 bearing ball, 7 bearing combined.}
+\label{fig:cm}
+\end{figure}
+
+The cost of the models differs much more than their accuracy. The Random Forest trains in about 5~s and predicts a window in 0.05~ms, while the 1D-CNN needs about 47~s and 1.9~ms per window. In this setting the Random Forest therefore reaches 99.4\% of the CNN's accuracy at a small fraction of its cost, which matters for embedded or edge deployment. The training curves of the neural networks show no overfitting: training and validation losses decrease together, and early stopping restored the weights with the lowest validation loss.
+
+\subsection{Effect of Motor Speed (RQ2)}
+Fig.~\ref{fig:perspeed} shows the macro F1 for each speed. For the feature-based models, performance is lowest at 500~RPM (MLP 0.967, Random Forest 0.978, XGBoost 0.989), where vibration energy is weakest and fault signatures are least pronounced (Fig.~\ref{fig:rms}), and it is perfect or nearly perfect at 2000 and 3000~RPM for all models. The 1D-CNN is the most stable across speeds (mean F1 0.9985--1.0000), which suggests that the filters learned from raw signals capture fault information that the fixed features miss at low speed.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=0.75\textwidth]{figures/per_speed_f1.png}
+\caption{Test macro F1 per motor speed in the seen-condition setting (mean over five seeds; error bars show one standard deviation).}
+\label{fig:perspeed}
+\end{figure}
+
+\subsection{Generalization to Unseen Speeds (RQ3)}
+Table~\ref{tab:cross} and Fig.~\ref{fig:cross} show the leave-one-speed-out results. When the test speed is excluded from training, performance collapses for every model: the mean macro F1 falls to $0.286 \pm 0.006$ (Random Forest), $0.343 \pm 0.011$ (XGBoost), $0.406 \pm 0.016$ (MLP) and $0.393 \pm 0.017$ (1D-CNN), against a chance level of 0.125 for eight balanced classes. Three patterns emerge. First, the intermediate speeds of 1000 and 2000~RPM are easier to transfer to (F1 0.38--0.61), because they lie between speeds seen during training (interpolation), whereas 500 and 3000~RPM require extrapolation and give lower results (F1 0.07--0.44). The 3000~RPM case is the hardest for every model, and there the 1D-CNN is the weakest of the four (0.074, below chance level). Second, both DL models have a higher mean F1 than both ML models for every seed. The difference between the MLP and the 1D-CNN is within one standard deviation, so neither can be called better. The best model also changes with the speed: the 1D-CNN leads at 500~RPM, the MLP at 1000 and 3000~RPM, and XGBoost at 2000~RPM. Third, the hand-crafted features (band energies in Hz and amplitudes in $g$) depend strongly on speed, because fault frequencies scale with the rotation frequency and vibration energy roughly doubles between 1000 and 3000~RPM. A model trained at some speeds therefore learns the appearance of each fault \emph{at those speeds} rather than a speed-independent description of the fault.
+
+\begin{table}[t]
+\centering
+\caption{Leave-one-speed-out macro F1: models trained on three speeds and tested on the held-out speed (mean $\pm$ standard deviation over five seeds, chance level 0.125).}
+\label{tab:cross}
+\small
+\begin{tabular}{lcccc}
+\toprule
+Held-out speed & Random Forest & XGBoost & MLP & 1D-CNN \\
+\midrule
+500 RPM & 0.143 $\pm$ 0.016 & 0.171 $\pm$ 0.029 & 0.266 $\pm$ 0.040 & \textbf{0.439} $\pm$ 0.047 \\
+1000 RPM & 0.376 $\pm$ 0.029 & 0.470 $\pm$ 0.016 & \textbf{0.614} $\pm$ 0.036 & 0.518 $\pm$ 0.030 \\
+2000 RPM & 0.523 $\pm$ 0.017 & \textbf{0.586} $\pm$ 0.008 & 0.553 $\pm$ 0.053 & 0.541 $\pm$ 0.063 \\
+3000 RPM & 0.103 $\pm$ 0.012 & 0.143 $\pm$ 0.023 & \textbf{0.191} $\pm$ 0.033 & 0.074 $\pm$ 0.044 \\
+\midrule
+Mean & 0.286 $\pm$ 0.006 & 0.343 $\pm$ 0.011 & \textbf{0.406} $\pm$ 0.016 & 0.393 $\pm$ 0.017 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=0.8\textwidth]{figures/cross_speed_f1.png}
+\caption{Macro F1 on a speed that was not seen during training (mean over five seeds; error bars show one standard deviation, the dashed line is chance level).}
+\label{fig:cross}
+\end{figure}
+
+\subsection{Effect of Speed-Robust Inputs}
+Table~\ref{tab:speedinv} and Fig.~\ref{fig:speedinv} compare the baseline inputs with the inputs selected by the nested procedure of Section~\ref{sec:robust}. The 1D-CNN benefits clearly: normalized windows were selected for all four held-out speeds, and the mean macro F1 rises from 0.402 to 0.557. The gain appears for every seed and, on average, at every speed, from 0.41 to 0.59 at 500~RPM, 0.56 to 0.65 at 1000~RPM, 0.59 to 0.66 at 2000~RPM and 0.06 to 0.33 at 3000~RPM. At seen speeds, all test recordings are still classified correctly (seed 42). This suggests that part of the CNN's error at unseen speeds comes from signal level, that is, amplitude and offset, and not only from the shift of fault frequencies.
+
+The feature-based models benefit little or not at all. The MLP improves from 0.406 to 0.450, but the whole gain comes from the 2000~RPM case, and the baseline was selected for the other three speeds. The Random Forest does not change (0.264 to 0.260), and XGBoost becomes worse (0.327 to 0.300). For the Random Forest, some inputs that were not selected scored higher at the held-out speeds (up to 0.393 for the combined features), but the training speeds did not identify them, so we do not claim this as an improvement. Order-domain inputs did not give a consistent advantage. The angular-resampling runs were not completed (8 of 12 final runs); this input was never selected, its mean F1 in the completed runs was below that of the raw windows at each speed tested, and it is therefore not included in the table.
+
+\begin{table}[t]
+\centering
+\caption{Recording-level macro F1 at unseen speeds with the baseline input and with the input selected on the training speeds only (mean $\pm$ standard deviation over three model seeds, chance level 0.125).}
+\label{tab:speedinv}
+\small
+\begin{tabular}{lccc}
+\toprule
+Model & Baseline input & Selected input & Change \\
+\midrule
+Random Forest & 0.264 $\pm$ 0.012 & 0.260 $\pm$ 0.013 & $-0.005$ \\
+XGBoost & 0.327 $\pm$ 0.006 & 0.300 $\pm$ 0.006 & $-0.027$ \\
+MLP & 0.406 $\pm$ 0.015 & 0.450 $\pm$ 0.046 & $+0.044$ \\
+1D-CNN & 0.402 $\pm$ 0.021 & \textbf{0.557} $\pm$ 0.012 & $+0.155$ \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\textwidth]{figures/speed_invariant_f1.png}
+\caption{Recording-level macro F1 at each unseen speed with the baseline and the selected input (mean over three model seeds; error bars show one standard deviation, the dotted line is chance level).}
+\label{fig:speedinv}
+\end{figure}
+
+\subsection{Normalization Steps and Same-Day Test}\label{sec:extra}
+Fig.~\ref{fig:extra} (left) shows what each normalization step contributes to the 1D-CNN. Removing only the offset leaves the mean macro F1 at unseen speeds unchanged ($0.398 \pm 0.021$, against $0.402 \pm 0.021$ for raw windows), and scaling only the amplitude increases it slightly ($0.426 \pm 0.015$). Applying both steps gives $0.557 \pm 0.012$. The gain therefore comes from the combination and not from either step alone. A plausible reason is that, if the offset is kept, dividing by the vibration level turns it into a value that itself depends on speed.
+
+Table~\ref{tab:sameday} and Fig.~\ref{fig:extra} (right) report the same-day test. At seen speeds, all models still classify every test recording correctly (seed 42), so the near-perfect seen-condition results for these five classes do not depend on differences between the two recording days. At unseen speeds the drop remains: the mean macro F1 lies between 0.21 and 0.63, with a chance level of 0.20. The loss of performance at unseen speeds is therefore not caused only by the change of recording day. Normalized windows again give the best mean result (0.632, against 0.482 for raw windows), although not at 1000~RPM, where the MLP and the raw-window CNN score higher. This is also the only held-out speed that lies between two training speeds, and all five configurations reach their best result there, which agrees with the interpolation effect described above. Because this test has five classes and three speeds, its scores are not directly comparable with those of the eight-class experiments. It also does not remove the session effect, since each class--speed combination is still a single session.
+
+\begin{table}[t]
+\centering
+\caption{Same-day test: recording-level macro F1 on five classes at unseen speeds (mean $\pm$ standard deviation over three model seeds, chance level 0.20).}
+\label{tab:sameday}
+\small
+\begin{tabular}{lcccc}
+\toprule
+Model & 500 RPM & 1000 RPM & 2000 RPM & Mean \\
+\midrule
+Random Forest & 0.071 $\pm$ 0.000 & 0.350 $\pm$ 0.008 & 0.206 $\pm$ 0.025 & 0.209 $\pm$ 0.011 \\
+XGBoost & 0.078 $\pm$ 0.000 & 0.667 $\pm$ 0.013 & 0.280 $\pm$ 0.000 & 0.342 $\pm$ 0.004 \\
+MLP & 0.098 $\pm$ 0.015 & \textbf{0.824} $\pm$ 0.092 & 0.425 $\pm$ 0.114 & 0.449 $\pm$ 0.073 \\
+1D-CNN (raw) & 0.355 $\pm$ 0.055 & 0.787 $\pm$ 0.072 & 0.305 $\pm$ 0.009 & 0.482 $\pm$ 0.015 \\
+1D-CNN (normalized) & \textbf{0.624} $\pm$ 0.038 & 0.734 $\pm$ 0.008 & \textbf{0.537} $\pm$ 0.011 & \textbf{0.632} $\pm$ 0.006 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\textwidth]{figures/extra_experiments.png}
+\caption{Left: contribution of each normalization step to the 1D-CNN at unseen speeds (eight classes). Right: same-day test (five classes). Bars show recording-level macro F1 averaged over three model seeds, error bars one standard deviation, and dotted lines the chance level.}
+\label{fig:extra}
+\end{figure}
+
+\subsection{Extended Comparison with Four Additional Models}\label{sec:eight}
+Table~\ref{tab:eightseen} and Fig.~\ref{fig:eight} (left) compare all eight models at seen speeds. The additional models confirm the first result: every model reaches at least 98.4\% accuracy, and every model classifies all test recordings correctly in all runs. The three networks that read raw signals are the most accurate. The 1D-ResNet (99.86\%) is practically equal to the 1D-CNN (99.90\%) although it has three times as many parameters. Even k-NN, which only compares a window with stored training windows, reaches 98.42\%. This is consistent with test recordings that closely resemble the training recordings of the same session.
+
+\begin{table}[t]
+\centering
+\caption{All eight models at seen speeds (window level, mean $\pm$ standard deviation over five seeds). Precision, recall and F1 are macro averages. AUC and training time are means. The first two rows of each group repeat the main models of Table~\ref{tab:main}.}
+\label{tab:eightseen}
+\small
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{llccccccr}
+\toprule
+Model & Type & Acc. & Prec. & Rec. & F1 & AUC & Train (s) \\
+\midrule
+Random Forest & ML & 0.9932 $\pm$ 0.0026 & 0.9932 $\pm$ 0.0025 & 0.9932 $\pm$ 0.0025 & 0.9932 $\pm$ 0.0025 & 0.9999 & 4.7 \\
+XGBoost & ML & 0.9960 $\pm$ 0.0011 & 0.9960 $\pm$ 0.0011 & 0.9960 $\pm$ 0.0011 & 0.9960 $\pm$ 0.0011 & 1.0000 & 9.6 \\
+SVM & ML & 0.9908 $\pm$ 0.0020 & 0.9909 $\pm$ 0.0020 & 0.9908 $\pm$ 0.0020 & 0.9908 $\pm$ 0.0020 & 0.9992 & 0.7 \\
+k-NN & ML & 0.9842 $\pm$ 0.0042 & 0.9846 $\pm$ 0.0039 & 0.9842 $\pm$ 0.0041 & 0.9842 $\pm$ 0.0041 & 0.9996 & $<$0.1 \\
+\midrule
+MLP & DL & 0.9889 $\pm$ 0.0040 & 0.9891 $\pm$ 0.0037 & 0.9889 $\pm$ 0.0039 & 0.9889 $\pm$ 0.0039 & 0.9998 & 17.4 \\
+1D-CNN & DL & \textbf{0.9990} $\pm$ 0.0008 & \textbf{0.9991} $\pm$ 0.0008 & \textbf{0.9991} $\pm$ 0.0008 & \textbf{0.9990} $\pm$ 0.0008 & \textbf{1.0000} & 47.2 \\
+1D-ResNet & DL & 0.9986 $\pm$ 0.0011 & 0.9986 $\pm$ 0.0011 & 0.9986 $\pm$ 0.0011 & 0.9986 $\pm$ 0.0011 & \textbf{1.0000} & 63.6 \\
+CNN-LSTM & DL & 0.9968 $\pm$ 0.0013 & 0.9968 $\pm$ 0.0013 & 0.9968 $\pm$ 0.0013 & 0.9968 $\pm$ 0.0013 & \textbf{1.0000} & 58.2 \\
+\bottomrule
+\end{tabular}}
+\end{table}
+
+Table~\ref{tab:eightunseen} and Fig.~\ref{fig:eight} (right) show the leave-one-speed-out results. The drop occurs for all eight models, whose mean macro F1 lies between 0.19 and 0.41. The MLP and the 1D-CNN remain the best models. The deeper 1D-ResNet (0.364) and the recurrent CNN-LSTM (0.341) do not improve on them, and k-NN is the weakest (0.190). The advantage of deep learning is therefore less uniform than the four main models suggest: three of the four DL models have a higher mean F1 than every ML model, but the CNN-LSTM is level with XGBoost (0.343). At 3000~RPM, every additional model stays below the chance level.
+
+\begin{table}[t]
+\centering
+\caption{All eight models at unseen speeds: leave-one-speed-out macro F1 (window level, mean $\pm$ standard deviation over five seeds, chance level 0.125).}
+\label{tab:eightunseen}
+\small
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{llccccc}
+\toprule
+Model & Type & 500 RPM & 1000 RPM & 2000 RPM & 3000 RPM & Mean \\
+\midrule
+Random Forest & ML & 0.143 $\pm$ 0.016 & 0.376 $\pm$ 0.029 & 0.523 $\pm$ 0.017 & 0.103 $\pm$ 0.012 & 0.286 $\pm$ 0.006 \\
+XGBoost & ML & 0.171 $\pm$ 0.029 & 0.470 $\pm$ 0.016 & \textbf{0.586} $\pm$ 0.008 & 0.143 $\pm$ 0.023 & 0.343 $\pm$ 0.011 \\
+SVM & ML & 0.158 $\pm$ 0.023 & 0.487 $\pm$ 0.015 & 0.412 $\pm$ 0.011 & 0.045 $\pm$ 0.012 & 0.276 $\pm$ 0.008 \\
+k-NN & ML & 0.164 $\pm$ 0.015 & 0.180 $\pm$ 0.027 & 0.309 $\pm$ 0.015 & 0.105 $\pm$ 0.017 & 0.190 $\pm$ 0.013 \\
+\midrule
+MLP & DL & 0.266 $\pm$ 0.040 & \textbf{0.614} $\pm$ 0.036 & 0.553 $\pm$ 0.053 & \textbf{0.191} $\pm$ 0.033 & \textbf{0.406} $\pm$ 0.016 \\
+1D-CNN & DL & \textbf{0.439} $\pm$ 0.047 & 0.518 $\pm$ 0.030 & 0.541 $\pm$ 0.063 & 0.074 $\pm$ 0.044 & 0.393 $\pm$ 0.017 \\
+1D-ResNet & DL & 0.383 $\pm$ 0.063 & 0.504 $\pm$ 0.025 & 0.514 $\pm$ 0.032 & 0.056 $\pm$ 0.019 & 0.364 $\pm$ 0.024 \\
+CNN-LSTM & DL & 0.317 $\pm$ 0.061 & 0.444 $\pm$ 0.025 & 0.553 $\pm$ 0.084 & 0.049 $\pm$ 0.020 & 0.341 $\pm$ 0.032 \\
+\bottomrule
+\end{tabular}}
+\end{table}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\textwidth]{figures/all_models_f1.png}
+\caption{Macro F1 of all eight models at seen speeds (left) and averaged over the four unseen speeds (right). Bars show the mean over five seeds, error bars one standard deviation, and the dotted line the chance level.}
+\label{fig:eight}
+\end{figure}
+
+Table~\ref{tab:rawnorm} shows that the benefit of normalized windows is not specific to the 1D-CNN. All three networks improve at every unseen speed on average and for every seed in the mean over speeds, by 0.12 to 0.15 in F1. The largest gains occur at 3000~RPM, for example from 0.06 to 0.33 for the 1D-ResNet. There is a small cost at seen speeds, where the window-level F1 falls by 0.001 to 0.004.
+
+\begin{table}[t]
+\centering
+\caption{Raw and normalized windows for the three networks that read raw signals (window-level macro F1, mean $\pm$ standard deviation over the same three seeds).}
+\label{tab:rawnorm}
+\small
+\begin{tabular}{llcc}
+\toprule
+Model & Input & Unseen speeds (mean) & Seen speeds \\
+\midrule
+1D-CNN & raw & 0.398 $\pm$ 0.013 & 0.9986 $\pm$ 0.0007 \\
+1D-CNN & normalized & \textbf{0.543} $\pm$ 0.012 & 0.9976 $\pm$ 0.0010 \\
+\midrule
+1D-ResNet & raw & 0.367 $\pm$ 0.031 & 0.9986 $\pm$ 0.0012 \\
+1D-ResNet & normalized & \textbf{0.499} $\pm$ 0.034 & 0.9943 $\pm$ 0.0023 \\
+\midrule
+CNN-LSTM & raw & 0.338 $\pm$ 0.041 & 0.9962 $\pm$ 0.0009 \\
+CNN-LSTM & normalized & \textbf{0.459} $\pm$ 0.009 & 0.9924 $\pm$ 0.0023 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Shortcut Check and Dataset Structure}
+Removing the three per-axis mean features, which mainly encode gravity and thus sensor orientation, changed the Random Forest's test F1 only from 0.9916 to 0.9903 (seed 42). The models therefore do not depend on an obvious mounting shortcut. The acquisition timestamps, however, reveal a structural property of the dataset that explains the gap between the seen and unseen settings. Each of the 32 class--speed combinations was recorded as a single uninterrupted session: its 50 recordings were taken about 5~s apart within roughly 4.3 minutes. The data were collected on two days. Normal operation and the four bearing faults at 500--2000~RPM were recorded on the first day, while all 3000~RPM conditions and all misalignment, unbalance and phase-loss conditions were recorded on the second. Consequently, a random split places recordings taken seconds apart in the training and test subsets. The test then measures whether a model recognizes a session it has already seen, and part of the separation between some classes may reflect day-to-day differences in the test-rig setup rather than the fault alone. The same-day test in Section~\ref{sec:extra} shows that day differences are not needed for the high seen-condition accuracy of the normal and bearing classes, but it cannot rule out session effects. The seen-condition accuracy should therefore be interpreted as an optimistic upper bound, and the leave-one-speed-out results, in which the test session is never seen, as a more realistic estimate of performance under new conditions.
+
+\subsection{Discussion}
+Regarding RQ1, all eight models solve the seen-condition task almost perfectly. Among the four main models, the 1D-CNN is the most accurate and the most stable across classes and speeds, while the Random Forest offers the best accuracy--cost trade-off. Regarding RQ2, low speed (500~RPM) is the hardest condition for the feature-based models because of weaker vibration. Regarding RQ3, none of the models generalizes reliably to an unseen speed, although the MLP and the 1D-CNN transfer better than the ML models. More complex networks do not help: the 1D-ResNet and the CNN-LSTM stay below both of them. How the input is represented mattered more than the choice of network, since window normalization improved all three raw-signal networks. In practice, a diagnosis model for variable-speed machinery should either be trained on data covering the whole operating range or at least use amplitude-normalized inputs, which raised the recording-level F1 of the 1D-CNN at unseen speeds from 0.40 to 0.56 in our experiments. Order-domain features~\cite{fyfe1997order}, although physically motivated, did not help consistently here. Even the best result remains far below the seen-condition performance. The results also show that very high accuracy on a random split is not sufficient evidence of a useful model when the data have a strong session structure.
+
+% ---------------------------------------------------------------------------
+\section{Comparison with Existing Works}\label{sec:comparison}
+
+Because the dataset was published in 2026, we are not aware of earlier results on it, and accuracies obtained on different datasets are not directly comparable. Table~\ref{tab:compare} therefore positions this study qualitatively against representative work. Our seen-condition accuracies (98.4--99.9\%) are in the same near-perfect range that is commonly reported for CNNs and feature-based classifiers on laboratory benchmarks such as CWRU~\cite{zhang2017wdcnn,zhang2020review}. Our results also confirm the concern raised by Smith and Randall~\cite{smith2015cwru}, Hendriks et al.~\cite{hendriks2022cwru} and Zhao et al.~\cite{zhao2020benchmark} that such figures depend heavily on the evaluation protocol. Unlike many studies that report only a random split, we enforce a recording-level split and add a cross-speed evaluation, and we show that accuracy falls substantially under it. Wide-kernel CNNs have been reported to adapt well across operating conditions~\cite{zhang2017wdcnn}. In our experiments the 1D-CNN does transfer better than the four ML models on average, but not better than an MLP on hand-crafted features, and neither is sufficient for reliable deployment at unseen speeds.
+
+\begin{table}[t]
+\centering
+\caption{Qualitative comparison with representative related work.}
+\label{tab:compare}
+\scriptsize
+\begin{tabular}{>{\raggedright\arraybackslash}p{2.4cm}>{\raggedright\arraybackslash}p{2.2cm}>{\raggedright\arraybackslash}p{2.7cm}>{\raggedright\arraybackslash}p{3.7cm}}
+\toprule
+Work & Data & Methods & Evaluation focus \\
+\midrule
+Widodo \& Yang~\cite{widodo2007svm} & various & features + SVM & review of SVM-based diagnosis \\
+Rauber et al.~\cite{rauber2015heterogeneous} & CWRU bearings & heterogeneous features, selection & feature design and selection \\
+Ince et al.~\cite{ince2016realtime} & motor current & 1D-CNN (raw signal) & real-time end-to-end detection \\
+Zhang et al.~\cite{zhang2017wdcnn} & CWRU bearings & WDCNN (raw vibration) & noise robustness, load domain shift \\
+Zhao et al.~\cite{zhao2020benchmark} & several public sets & many DL models & open benchmark, leakage-free splits \\
+Hendriks et al.~\cite{hendriks2022cwru} & CWRU bearings & benchmark analysis & effect of splitting on reported accuracy \\
+\midrule
+\textbf{This work} & 2026 multi-speed triaxial set~\cite{cardoso2026dataset} & RF, XGBoost, MLP, 1D-CNN; also SVM, k-NN, 1D-ResNet, CNN-LSTM & recording-level split, per-speed results, leave-one-speed-out, timestamp (session) analysis \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+% ---------------------------------------------------------------------------
+\section{Conclusion and Limitations}\label{sec:conclusion}
+
+We compared Random Forest, XGBoost, an MLP and a 1D-CNN for eight-class fault diagnosis on the 2026 Multi-Speed Raw Triaxial Vibration Dataset, using one shared pipeline that splits the data by recording before windowing. On test recordings from the same operating speeds, all models reach about 99\% accuracy over five seeds. The 1D-CNN is the best ($99.90 \pm 0.08$\% accuracy) and the most stable across classes and speeds, and the Random Forest gives nearly the same accuracy at a fraction of the computational cost. Low speed (500~RPM) is the most difficult seen condition. When a speed is excluded from training, however, the mean macro F1 drops to 0.29--0.41, with both DL models ahead of both ML models, and 3000~RPM is the hardest speed for every model (F1 below 0.20). Four additional models (SVM, k-NN, 1D-ResNet and CNN-LSTM) show the same pattern: at least 98.4\% accuracy at seen speeds, but a mean F1 of only 0.19--0.36 at unseen speeds. Normalizing each raw window raises the recording-level F1 of the 1D-CNN at unseen speeds from 0.40 to 0.56, whereas the feature-based models gain little or nothing from alternative inputs. The 1D-ResNet and the CNN-LSTM benefit from the same normalization. The gain requires both offset removal and amplitude scaling, and the drop at unseen speeds persists when only recordings from one day are used. Timestamp analysis attributes much of the gap to the structure of the dataset, in which each class--speed combination is a single four-minute session.
+
+\textbf{Limitations.} (i) The dataset contains one session per class--speed combination, recorded on two days, so the seen-condition results cannot separate fault information from session- and day-specific effects, and a fully session-independent test at the same speed is not possible. (ii) Only one test rig and four discrete speeds are available; intermediate speeds, different loads and other machines were not evaluated. (iii) Hyperparameters were tuned once, on the validation split of seed 42, and reused for the other seeds, whose test sets can contain recordings from that validation split. Five seeds give only a rough estimate of the variance, and all splits come from the same recording sessions, so the reported standard deviations do not cover session-to-session variation. (iv) The experiments with speed-robust inputs, normalization steps and same-day data use three model seeds and the original split, and the angular-resampling runs are incomplete. (v) The architectures of the 1D-ResNet and the CNN-LSTM were not tuned, and the hyperparameter grids of the SVM and k-NN were small (the selected $k = 11$ was the largest value tested), so their results are not upper limits for these model types. (vi) Training times depend on the Colab hardware and are indicative only.
+
+\textbf{Future work.} Promising directions include combining amplitude normalization with order tracking~\cite{fyfe1997order} in deep models, domain-adaptation methods for unseen operating conditions, data collected over several independent sessions per condition, and lightweight models for on-device (edge) diagnosis.
+
+% ---------------------------------------------------------------------------
+\bibliographystyle{splncs04}
+\bibliography{references}
+
+\end{document}
